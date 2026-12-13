@@ -7,6 +7,7 @@ Allows the loading of your own custom bundles completely independent from anythi
 - Gameobjects
 - Sprites
 - BattleEffectLists
+- CharacterFollowTimelineAssets / TimelineAssets
 - FMOD banks
 - Timeline wav/ogg on Unity Audio Tracks, without FMOD Studio
 - Shaders
@@ -39,7 +40,11 @@ Alongside this, each bundle must come with a `asset_manifest.json` file, which c
 - resourceId: The specific ID that is sent to the game (for custom IDs, you use "SD_Personality" on the label, then input your resourceId by putting a nonexistant path i.e 9999_SigmaSogmaApperacne)
 - bundle: The bundle name within the folder.
 - assetPath: The path inside of the bundle that leads to the requested asset.
-- assetType: The previous types of GameObject, Sprite, BattleEffectList, etc. Defaults to GameObject.
+- assetType: The previous types of `GameObject`, `Sprite`, `BattleEffectList`, `CharacterFollowTimelineAssets`, or `TimelineAsset`. Defaults to `GameObject`.
+
+For `BattleEffectList`, `Effects_Ability` entries resolve both vanilla and Lethe custom `BUFF_UNIQUE_KEYWORD` names automatically (no prefix required): `label` is checked first, then the `effectObj` prefab name. If neither matches a valid keyword, the Inspector-assigned `keyword` is kept as-is.
+
+For `CharacterFollowTimelineAssets` and `TimelineAsset`, `resourceId` is registered directly as the raw Addressables key (`label` is optional). Companion plugins can load them through Addressables or via `BundleManager.TryLoadAsset<T>`.
 
 **How do I find which Label I need?**
 
@@ -64,7 +69,7 @@ Use a normal Unity Audio Track. Do not put that sound on an FMOD event track unl
 4. Build with `Build/AssetBundles/Windows64`. The script writes `yourFile.wav.bytes` or `yourFile.ogg.bytes` next to the source and packs it into the same bundle.
 5. Load the bundle the usual way. At runtime, only those Unity Audio Track clips are played through FMOD Core. FMOD event tracks still go through the banks above. Tracks are not deleted from the Timeline.
 
-`muteSound` on a motion skips these cues. Pausing the PlayableDirector pauses them. Stopping the director stops them. They do not stop sounds that came from a bank.
+`muteSound` on a motion skips these cues. Pausing the PlayableDirector mid-clip pauses them. Stopping the director, switching motions, or reaching the end of a clip lets already-playing audio tails finish naturally instead of cutting them off. They do not stop sounds that came from a bank.
 
 If one bundle contains two timelines with the same name, those cues are skipped and a warning is logged, so a different mod's timeline cannot be chosen by accident. Give the timelines distinct names.
 

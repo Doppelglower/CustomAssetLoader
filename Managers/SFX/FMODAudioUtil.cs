@@ -10,6 +10,8 @@ public static class FMODAudioUtil
 {
     public static ActivePlayback Play(byte[] audioData, float clipIn, float volume)
     {
+        OrphanPlaybacks.ReapFinished();
+
         if (audioData == null || audioData.Length == 0)
         {
             return null;

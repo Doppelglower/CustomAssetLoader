@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using Addressable;
@@ -11,6 +12,7 @@ using UnityEngine.AddressableAssets;
 using UnityEngine.AddressableAssets.ResourceLocators;
 using UnityEngine.ResourceManagement.ResourceLocations;
 using UnityEngine.ResourceManagement.ResourceProviders;
+using UnityEngine.Timeline;
 
 namespace CustomAssetLoader.Managers;
 
@@ -157,6 +159,7 @@ public static class BundleManager
 
     private static void UnloadLoadedModBundles()
     {
+        OrphanPlaybacks.ReleaseAll();
         TimelineSfxLibrary.Clear();
         foreach (KeyValuePair<string, AssetBundle> pair in LoadedBundles)
         {
@@ -244,9 +247,22 @@ public static class BundleManager
 
         foreach (BundleOverrideEntry entry in OverrideMap.Values)
         {
-            if (IsBattleEffectListEntry(entry)
-                || string.IsNullOrEmpty(entry.resourceId)
-                || addressableKey.IndexOf(entry.resourceId, StringComparison.OrdinalIgnoreCase) < 0)
+            if (IsBattleEffectListEntry(entry) || string.IsNullOrEmpty(entry.resourceId))
+            {
+                continue;
+            }
+
+            if (UsesRawAddressableKey(entry))
+            {
+                if (string.Equals(addressableKey, entry.resourceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (addressableKey.IndexOf(entry.resourceId, StringComparison.OrdinalIgnoreCase) < 0)
             {
                 continue;
             }
@@ -316,7 +332,8 @@ public static class BundleManager
 
         foreach (KeyValuePair<string, BundleOverrideEntry> pair in KeyMap)
         {
-            if (!string.IsNullOrEmpty(pair.Value.resourceId)
+            if (!UsesRawAddressableKey(pair.Value)
+                && !string.IsNullOrEmpty(pair.Value.resourceId)
                 && addressableKey.IndexOf(pair.Value.resourceId, StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 addressableKey = pair.Key;
@@ -667,6 +684,138 @@ public static class BundleManager
         return false;
     }
 
+    public static bool HasAddressableKey(string addressableKey)
+    {
+        if (string.IsNullOrEmpty(addressableKey))
+        {
+            return false;
+        }
+
+        EnsureAddressablesRegisteredFromReadyGate();
+        return KeyMap.ContainsKey(addressableKey);
+    }
+
+    public static bool TryGetOverrideEntry(string label, string resourceId, out BundleOverrideEntry entry)
+    {
+        entry = null;
+        if (string.IsNullOrEmpty(resourceId))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(label)
+            && OverrideMap.TryGetValue($"{label}\0{resourceId}", out entry))
+        {
+            return true;
+        }
+
+        foreach (BundleOverrideEntry registered in OverrideMap.Values)
+        {
+            if (string.Equals(registered.resourceId, resourceId, StringComparison.OrdinalIgnoreCase))
+            {
+                entry = registered;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool TryGetOverrideEntryByKey(string addressableKey, out BundleOverrideEntry entry)
+    {
+        entry = null;
+        if (string.IsNullOrEmpty(addressableKey))
+        {
+            return false;
+        }
+
+        EnsureAddressablesRegisteredFromReadyGate();
+        return KeyMap.TryGetValue(addressableKey, out entry);
+    }
+
+    /// <summary>
+    /// Loads a typed Unity asset from a mod bundle by its registered Addressables key
+    /// (or raw resourceId for raw-key asset types such as CharacterFollowTimelineAssets).
+    /// Safe public entry point for companion plugins.
+    /// </summary>
+    public static bool TryLoadAsset<T>(string addressableKey, out T asset) where T : UnityEngine.Object
+    {
+        asset = null;
+        if (string.IsNullOrEmpty(addressableKey))
+        {
+            return false;
+        }
+
+        EnsureAddressablesRegisteredFromReadyGate();
+        if (KeyMap.TryGetValue(addressableKey, out BundleOverrideEntry entry))
+        {
+            return TryLoadEntryAsset(entry, out asset);
+        }
+
+        foreach (BundleOverrideEntry registered in OverrideMap.Values)
+        {
+            if (string.Equals(registered.resourceId, addressableKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return TryLoadEntryAsset(registered, out asset);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Loads a typed Unity asset from a mod bundle by manifest label and resourceId.
+    /// Safe public entry point for companion plugins.
+    /// </summary>
+    public static bool TryLoadAsset<T>(string label, string resourceId, out T asset) where T : UnityEngine.Object
+    {
+        asset = null;
+        if (!TryGetOverrideEntry(label, resourceId, out BundleOverrideEntry entry))
+        {
+            return false;
+        }
+
+        return TryLoadEntryAsset(entry, out asset);
+    }
+
+    private static bool TryLoadEntryAsset<T>(BundleOverrideEntry entry, out T asset) where T : UnityEngine.Object
+    {
+        asset = null;
+        if (entry == null || !TryLoadBundleForEntry(entry, out AssetBundle bundle))
+        {
+            return false;
+        }
+
+        Il2CppSystem.Type loadType = Il2CppType.Of<T>();
+        UnityEngine.Object loaded = LoadObjectAsset(bundle, entry.assetPath, loadType);
+        asset = loaded?.TryCast<T>();
+        if (asset == null)
+        {
+            BundleLog.Error(
+                $"Failed to load typed asset. bundle={entry.bundle}, path={entry.assetPath}, type={loadType?.Name}");
+            return false;
+        }
+
+        GameObject asGo = asset.TryCast<GameObject>();
+        if (asGo != null)
+        {
+            ShaderRemapper.RemapPrefabAsset(asGo);
+            if (TryGetBundleCacheKey(entry, out string bundleKey))
+            {
+                try
+                {
+                    TimelineSfxLibrary.ScanPrefab(asGo, bundleKey);
+                }
+                catch (Exception ex)
+                {
+                    BundleLog.Error($"Timeline SFX prefab scan failed for {bundleKey}: {ex.Message}");
+                }
+            }
+        }
+
+        return true;
+    }
+
     public static bool TryLoadUnityObject(string locationKey, Il2CppSystem.Type resourceType, out UnityEngine.Object asset)
     {
         asset = null;
@@ -936,6 +1085,12 @@ public static class BundleManager
         }
 
         resourceType = ResolveResourceType(entry);
+        if (UsesRawAddressableKey(entry))
+        {
+            addressableKey = entry.resourceId;
+            return !string.IsNullOrEmpty(addressableKey);
+        }
+
         try
         {
             addressableKey = ResourceKeyBuilder.BuildKey(entry.label, entry.resourceId, resourceType);
@@ -949,10 +1104,30 @@ public static class BundleManager
         }
     }
 
-    private static Il2CppSystem.Type ResolveResourceType(BundleOverrideEntry entry) =>
-        entry.assetType.Equals("Sprite", StringComparison.OrdinalIgnoreCase)
-            ? Il2CppType.Of<Sprite>()
-            : Il2CppType.Of<GameObject>();
+    private static Il2CppSystem.Type ResolveResourceType(BundleOverrideEntry entry)
+    {
+        if (entry.assetType.Equals("Sprite", StringComparison.OrdinalIgnoreCase))
+        {
+            return Il2CppType.Of<Sprite>();
+        }
+
+        if (IsCharacterFollowTimelineEntry(entry))
+        {
+            return Il2CppType.Of<CharacterFollowTimelineAssets>();
+        }
+
+        if (IsTimelineAssetEntry(entry))
+        {
+            return Il2CppType.Of<TimelineAsset>();
+        }
+
+        if (IsBattleEffectListEntry(entry))
+        {
+            return Il2CppType.Of<BattleEffectList>();
+        }
+
+        return Il2CppType.Of<GameObject>();
+    }
 
     private static bool TryLoadBundleForEntry(BundleOverrideEntry entry, out AssetBundle bundle)
     {
@@ -1082,6 +1257,19 @@ public static class BundleManager
         entry != null
         && !string.IsNullOrEmpty(entry.assetType)
         && entry.assetType.Equals("BattleEffectList", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsCharacterFollowTimelineEntry(BundleOverrideEntry entry) =>
+        entry != null
+        && !string.IsNullOrEmpty(entry.assetType)
+        && entry.assetType.Equals("CharacterFollowTimelineAssets", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsTimelineAssetEntry(BundleOverrideEntry entry) =>
+        entry != null
+        && !string.IsNullOrEmpty(entry.assetType)
+        && entry.assetType.Equals("TimelineAsset", StringComparison.OrdinalIgnoreCase);
+
+    private static bool UsesRawAddressableKey(BundleOverrideEntry entry) =>
+        IsCharacterFollowTimelineEntry(entry) || IsTimelineAssetEntry(entry);
 
     public static void InjectBattleEffectLists(BattleEffectManager manager)
     {
@@ -1220,10 +1408,90 @@ public static class BundleManager
         for (int i = 0; i < list.Effects_Ability.Count; i++)
         {
             Effect_Ability ability = list.Effects_Ability[i];
-            if (ability != null && ability.effectObj != null)
+            if (ability == null)
+            {
+                continue;
+            }
+
+            if (ability.effectObj != null)
             {
                 ShaderRemapper.RemapPrefabAsset(ability.effectObj);
             }
+
+            ResolveAbilityBuffKeyword(ability);
+        }
+    }
+
+    /// <summary>
+    /// Resolves <see cref="Effect_Ability.keyword"/> uniformly for both vanilla and Lethe-injected
+    /// custom <see cref="BUFF_UNIQUE_KEYWORD"/> values (no prefix required).
+    /// Priority: explicit <see cref="Effect_Label.label"/> first, then <see cref="Effect_Label.effectObj"/> name.
+    /// Existing Inspector-authored keywords are preserved when neither string matches a valid keyword.
+    /// </summary>
+    private static void ResolveAbilityBuffKeyword(Effect_Ability ability)
+    {
+        if (ability == null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ability.label))
+        {
+            if (TryParseBuffKeyword(ability.label, out BUFF_UNIQUE_KEYWORD fromLabel))
+            {
+                if (ability.keyword != fromLabel)
+                {
+                    BundleLog.Verbose(
+                        $"[BattleEffectList] resolved Effect_Ability keyword from label '{ability.label}' -> {fromLabel} ({(int)fromLabel})");
+                    ability.keyword = fromLabel;
+                }
+
+                return;
+            }
+
+            BundleLog.VerboseWarn(
+                $"[BattleEffectList] Effect_Ability label '{ability.label}' is not a valid BUFF_UNIQUE_KEYWORD.");
+        }
+
+        string prefabName = ability.effectObj != null ? ability.effectObj.name : null;
+        if (!string.IsNullOrWhiteSpace(prefabName)
+            && TryParseBuffKeyword(prefabName, out BUFF_UNIQUE_KEYWORD fromPrefab))
+        {
+            if (ability.keyword != fromPrefab)
+            {
+                BundleLog.Verbose(
+                    $"[BattleEffectList] resolved Effect_Ability keyword from prefab '{prefabName}' -> {fromPrefab} ({(int)fromPrefab})");
+                ability.keyword = fromPrefab;
+            }
+        }
+    }
+
+    private static bool TryParseBuffKeyword(string rawName, out BUFF_UNIQUE_KEYWORD keyword)
+    {
+        keyword = default;
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            return false;
+        }
+
+        string trimmed = rawName.Trim();
+        // Guard against pure numeric values or comma-separated flag expressions that
+        // Enum.TryParse would accept even though they are not actual buff keyword names.
+        if (trimmed.IndexOf(',') >= 0
+            || long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return false;
+        }
+
+        try
+        {
+            return Il2CppSystem.Enum.TryParse<BUFF_UNIQUE_KEYWORD>(trimmed, true, out keyword);
+        }
+        catch (Exception ex)
+        {
+            BundleLog.VerboseWarn(
+                $"[BattleEffectList] BUFF_UNIQUE_KEYWORD TryParse failed for '{trimmed}': {ex.Message}");
+            return false;
         }
     }
 
@@ -1252,6 +1520,16 @@ public static class BundleManager
             return false;
         }
 
+        if (string.IsNullOrWhiteSpace(entry.assetType))
+        {
+            entry.assetType = "GameObject";
+        }
+
+        if (UsesRawAddressableKey(entry) && string.IsNullOrWhiteSpace(entry.label))
+        {
+            entry.label = entry.assetType;
+        }
+
         if (string.IsNullOrWhiteSpace(entry.label)
             || string.IsNullOrWhiteSpace(entry.resourceId)
             || string.IsNullOrWhiteSpace(entry.bundle)
@@ -1261,14 +1539,11 @@ public static class BundleManager
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(entry.assetType))
-        {
-            entry.assetType = "GameObject";
-        }
-
         if (!entry.assetType.Equals("GameObject", StringComparison.OrdinalIgnoreCase)
             && !entry.assetType.Equals("Sprite", StringComparison.OrdinalIgnoreCase)
-            && !IsBattleEffectListEntry(entry))
+            && !IsBattleEffectListEntry(entry)
+            && !IsCharacterFollowTimelineEntry(entry)
+            && !IsTimelineAssetEntry(entry))
         {
             error = $"unsupported assetType={entry.assetType}";
             return false;

@@ -19,7 +19,7 @@
     <RootNamespace>CustomAssetLoader</RootNamespace>
     <AssemblyName>CustomAssetLoader</AssemblyName>
     <Product>CustomAssetLoader</Product>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RestoreAdditionalProjectSources>
       https://api.nuget.org/v3/index.json;

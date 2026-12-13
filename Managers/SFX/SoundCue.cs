@@ -41,8 +41,8 @@ public sealed class ActivePlayback
             return false;
         }
 
-        Channel.isPlaying(out bool playing);
-        if (playing)
+        FMOD.RESULT result = Channel.isPlaying(out bool playing);
+        if (playing || result != FMOD.RESULT.OK)
         {
             HeardPlaying = true;
         }
@@ -85,5 +85,62 @@ public sealed class ActivePlayback
         {
             TempPath = null;
         }
+    }
+}
+
+/// <summary>
+/// Holds playbacks detached from a ticker (on motion switch, director stop, or destroy)
+/// so audio tails finish naturally instead of being cut off, then releases FMOD resources
+/// and temp files once playback ends.
+/// </summary>
+public static class OrphanPlaybacks
+{
+    private static readonly List<ActivePlayback> Active = new();
+
+    public static void Add(ActivePlayback playback)
+    {
+        if (playback == null)
+        {
+            return;
+        }
+
+        if (!playback.IsPlaying() && playback.HeardPlaying)
+        {
+            playback.Release();
+            return;
+        }
+
+        // Ensure a detached channel is not left paused forever.
+        playback.SetPaused(false);
+        Active.Add(playback);
+    }
+
+    public static void ReapFinished()
+    {
+        for (int i = Active.Count - 1; i >= 0; i--)
+        {
+            ActivePlayback playback = Active[i];
+            if (playback == null)
+            {
+                Active.RemoveAt(i);
+                continue;
+            }
+
+            if (!playback.IsPlaying() && playback.HeardPlaying)
+            {
+                playback.Release();
+                Active.RemoveAt(i);
+            }
+        }
+    }
+
+    public static void ReleaseAll()
+    {
+        for (int i = 0; i < Active.Count; i++)
+        {
+            Active[i]?.Release();
+        }
+
+        Active.Clear();
     }
 }

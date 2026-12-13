@@ -32,6 +32,8 @@ public sealed class SoundCueTicker : MonoBehaviour
 
         try
         {
+            OrphanPlaybacks.ReapFinished();
+
             if (_pending)
             {
                 if (TryBind())
@@ -56,7 +58,17 @@ public sealed class SoundCueTicker : MonoBehaviour
             double now = Director.time;
             if (state == PlayState.Paused)
             {
-                SetPaused(true);
+                bool atEnd = Director.duration > 0d && now >= Director.duration - 0.001d;
+                if (!atEnd)
+                {
+                    SetPaused(true);
+                    _lastTime = now;
+                    return;
+                }
+
+                // Timeline finished and is holding at end: let audio tails finish naturally.
+                SetPaused(false);
+                ReapFinishedCues();
                 _lastTime = now;
                 return;
             }
@@ -80,7 +92,7 @@ public sealed class SoundCueTicker : MonoBehaviour
 
     private void OnDestroy()
     {
-        StopAllCues();
+        DetachCues();
     }
 
     [HideFromIl2Cpp]
@@ -90,7 +102,7 @@ public sealed class SoundCueTicker : MonoBehaviour
         BundleKey = bundleKey;
         _failed = false;
         _lastTime = director != null ? director.time : 0d;
-        StopAllCues();
+        DetachCues();
         if (mute || director == null)
         {
             _pending = false;
@@ -114,6 +126,34 @@ public sealed class SoundCueTicker : MonoBehaviour
 
         _pending = true;
         _attemptsLeft = PendingFrames;
+    }
+
+    [HideFromIl2Cpp]
+    public void OnDirectorStopped()
+    {
+        DetachCues();
+    }
+
+    [HideFromIl2Cpp]
+    public void DetachCues()
+    {
+        if (SoundCues == null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < SoundCues.Count; i++)
+        {
+            SoundCue cue = SoundCues[i];
+            if (cue.Playback != null)
+            {
+                OrphanPlaybacks.Add(cue.Playback);
+                cue.Playback = null;
+                SoundCues[i] = cue;
+            }
+        }
+
+        _channelsPaused = false;
     }
 
     [HideFromIl2Cpp]
@@ -182,9 +222,28 @@ public sealed class SoundCueTicker : MonoBehaviour
             }
 
             bool playing = playback.IsPlaying();
-            bool durationElapsed = cue.Duration > 0f && time >= cue.StartTime + cue.Duration;
             bool finished = playback.HeardPlaying && !playing;
-            if (durationElapsed || finished)
+            if (finished)
+            {
+                playback.Release();
+                cue.Playback = null;
+                SoundCues[i] = cue;
+            }
+        }
+    }
+
+    private void ReapFinishedCues()
+    {
+        for (int i = 0; i < SoundCues.Count; i++)
+        {
+            SoundCue cue = SoundCues[i];
+            ActivePlayback playback = cue.Playback;
+            if (playback == null)
+            {
+                continue;
+            }
+
+            if (!playback.IsPlaying() && playback.HeardPlaying)
             {
                 playback.Release();
                 cue.Playback = null;

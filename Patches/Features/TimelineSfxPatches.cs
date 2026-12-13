@@ -2,7 +2,9 @@ using System.Reflection;
 using CustomAssetLoader.Managers.SFX;
 using HarmonyLib;
 using Il2CppInterop.Runtime.Injection;
+using UnityEngine.Events;
 using UnityEngine.Playables;
+using UnityEngine.SceneManagement;
 
 namespace CustomAssetLoader.Patches.Features;
 
@@ -40,7 +42,21 @@ public static class TimelineSfxPatches
             harmony.Patch(stop, postfix: new HarmonyMethod(typeof(TimelineSfxPatches), nameof(Postfix_Stop)));
         }
 
+        try
+        {
+            SceneManager.add_sceneUnloaded((UnityAction<Scene>)OnSceneUnloaded);
+        }
+        catch (Exception ex)
+        {
+            BundleLog.VerboseWarn($"[TimelineSfx] sceneUnloaded hook skipped: {ex.Message}");
+        }
+
         BundleLog.Startup("[TimelineSfx] Unity AudioTrack cues enabled. FMOD event tracks are unchanged.");
+    }
+
+    private static void OnSceneUnloaded(Scene _)
+    {
+        OrphanPlaybacks.ReapFinished();
     }
 
     public static void Postfix_ChangeMotion(
@@ -90,7 +106,7 @@ public static class TimelineSfxPatches
         try
         {
             SoundCueTicker ticker = __instance.GetComponent<SoundCueTicker>();
-            ticker?.StopAllCues();
+            ticker?.OnDirectorStopped();
         }
         catch (Exception ex)
         {
